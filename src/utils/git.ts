@@ -325,28 +325,155 @@ export function gitGetCurrentBranch(wikiPath: string): string {
   }
 }
 
+/** Directory (relative to the vault) the engine generates; rollback never touches anything outside it. */
+const ENGINE_DIR = 'wiki';
+
+function gitSkippedInTests(): boolean {
+  return process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
+}
+
 /**
- * Discards uncommitted modifications and returns to targetBranch, deleting the aborted branch if specified.
+ * Lists every modified, deleted or untracked file under the vault's `wiki/` folder
+ * as absolute paths (untracked directories expanded to their files).
  */
-export function gitRollbackBranch(wikiPath: string, targetBranch?: string, branchToDelete?: string): void {
-  if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
-    return;
+function listDirtyEngineFiles(absolutePath: string): string[] {
+  const root = runGit(['rev-parse', '--show-toplevel'], absolutePath, 'pipe').trim();
+  const out = runGit(['status', '--porcelain=v1', '-z', '-uall', '--', ENGINE_DIR], absolutePath, 'pipe');
+  const fields = out.split('\0');
+  const files: string[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const entry = fields[i];
+    if (entry.length < 4) continue;
+    const code = entry.slice(0, 2);
+    files.push(path.join(root, entry.slice(3)));
+    // Renames/copies carry the original path as an extra NUL-separated field.
+    if (code[0] === 'R' || code[0] === 'C') i++;
+  }
+  return files;
+}
+
+/**
+ * Snapshot of what is already uncommitted under `wiki/` before a run starts.
+ * Pass it to gitRollbackBranch so a failed run never discards changes it did not make.
+ */
+export function gitSnapshotDirtyFiles(wikiPath: string): Set<string> {
+  if (gitSkippedInTests()) {
+    return new Set();
   }
   try {
-    const absolutePath = path.resolve(wikiPath);
-    runGit(['checkout', '--', '.'], absolutePath, 'ignore');
-    runGit(['clean', '-fd'], absolutePath, 'ignore');
+    return new Set(listDirtyEngineFiles(path.resolve(wikiPath)));
+  } catch {
+    return new Set();
+  }
+}
+
+export interface RollbackOptions {
+  /** Files that were already uncommitted before the run (from gitSnapshotDirtyFiles); always kept. */
+  preRunDirty?: Set<string>;
+  /**
+   * Vault-relative path prefixes (under `wiki/`) that only the engine writes, so any change there
+   * belongs to the failed run. Outside these, only files recorded via trackEngineWrite are discarded.
+   */
+  ownedPrefixes?: string[];
+}
+
+/**
+ * Undoes a failed run and returns to targetBranch, deleting the aborted branch if specified.
+ *
+ * Only discards what the run itself produced: files under `wiki/` that the engine wrote
+ * (trackEngineWrite or an owned prefix) and that were not already uncommitted before the run.
+ * Everything else stays: inbox notes, files outside `wiki/`, and edits made while the run was going.
+ * If those block the branch switch, the aborted branch is kept instead of forcing anything.
+ */
+export function gitRollbackBranch(wikiPath: string, targetBranch?: string, branchToDelete?: string, options: RollbackOptions = {}): void {
+  const recorded = [...engineWrites];
+  engineWrites.clear();
+  if (gitSkippedInTests()) {
+    return;
+  }
+  const absolutePath = realPath(path.resolve(wikiPath));
+  const tracked = new Set(recorded.map(realPath));
+  const preRunDirty = new Set([...(options.preRunDirty ?? [])].map(realPath));
+  const ownedAbs = (options.ownedPrefixes ?? []).map((p) => path.join(absolutePath, p));
+  const isOwned = (f: string) => ownedAbs.some((p) => f === p || f.startsWith(p.endsWith(path.sep) ? p : p + path.sep));
+  const discarded: string[] = [];
+  const kept: string[] = [];
+  try {
+    const root = runGit(['rev-parse', '--show-toplevel'], absolutePath, 'pipe').trim();
+    const inHead = new Set(
+      runGit(['ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', ENGINE_DIR], absolutePath, 'pipe')
+        .split('\0').filter(Boolean).map((f) => path.join(root, f))
+    );
+    const restore: string[] = [];
+    for (const file of listDirtyEngineFiles(absolutePath)) {
+      if (preRunDirty.has(file) || !(tracked.has(file) || isOwned(file))) {
+        kept.push(file);
+        continue;
+      }
+      if (inHead.has(file)) {
+        restore.push(path.relative(root, file));
+      } else {
+        runGit(['rm', '-q', '--cached', '--ignore-unmatch', '--', path.relative(root, file)], absolutePath, 'ignore');
+        fs.rmSync(file, { force: true });
+        removeEmptyParents(path.dirname(file), path.join(absolutePath, ENGINE_DIR));
+      }
+      discarded.push(file);
+    }
+    for (let i = 0; i < restore.length; i += 100) {
+      runGit(['checkout', 'HEAD', '--', ...restore.slice(i, i + 100)], root, 'ignore');
+    }
     if (targetBranch) {
-      runGit(['checkout', targetBranch], absolutePath, 'ignore');
+      try {
+        runGit(['checkout', targetBranch], absolutePath, 'pipe');
+      } catch (e: any) {
+        console.error(`Rollback could not switch back to '${targetBranch}' without overwriting uncommitted changes; ` +
+          `kept branch '${branchToDelete ?? '(current)'}' and left all files as they are. Resolve manually.`);
+        emitEvent('git.rollback_incomplete', { branch: branchToDelete ?? null, target_branch: targetBranch, error: String(e?.message ?? e) });
+        return;
+      }
     }
     const deleteBranch = !!branchToDelete && branchToDelete !== targetBranch;
     if (deleteBranch) {
       runGit(['branch', '-D', branchToDelete!], absolutePath, 'ignore');
       console.log(`Rolled back to branch '${targetBranch}' and deleted aborted branch '${branchToDelete}'.`);
     }
-    emitEvent('git.rolled_back', { restored_branch: targetBranch ?? null, branch_deleted: deleteBranch ? branchToDelete : null });
+    if (kept.length > 0) {
+      console.log(`Rollback kept ${kept.length} uncommitted file(s) it did not create (e.g. manual edits).`);
+    }
+    emitEvent('git.rolled_back', {
+      restored_branch: targetBranch ?? null,
+      branch_deleted: deleteBranch ? branchToDelete : null,
+      discarded: discarded.map((f) => toVaultPath(f)),
+      kept: kept.map((f) => toVaultPath(f)),
+    });
   } catch (e: any) {
     console.error(`Failed during git rollback:`, e.message);
+  }
+}
+
+/**
+ * Resolves symlinks so paths from git (always real) and from the engine compare equal.
+ * Works for files that no longer exist by resolving the nearest existing parent.
+ */
+function realPath(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    const parent = path.dirname(p);
+    return parent === p ? p : path.join(realPath(parent), path.basename(p));
+  }
+}
+
+function removeEmptyParents(dir: string, stopAt: string): void {
+  let current = dir;
+  while (current.startsWith(stopAt + path.sep)) {
+    try {
+      if (fs.readdirSync(current).length > 0) return;
+      fs.rmdirSync(current);
+    } catch {
+      return;
+    }
+    current = path.dirname(current);
   }
 }
 

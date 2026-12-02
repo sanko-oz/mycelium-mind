@@ -4,7 +4,8 @@ import {
   toSafeFilename,
   getFormattedDateTime
 } from '../utils/fs-utils.js';
-import { gitCreatePR, gitCreateBranch, gitCommitTracked, clearEngineWrites, enableGitCommits, createGitCommitQueue, gitGetCurrentBranch, gitRollbackBranch } from '../utils/git.js';
+import { gitCreatePR, gitCreateBranch, gitCommitTracked, clearEngineWrites, enableGitCommits, createGitCommitQueue, gitGetCurrentBranch, gitRollbackBranch, gitSnapshotDirtyFiles, trackEngineWrite } from '../utils/git.js';
+import { createInboxConsumer } from '../core/inbox-consumer.js';
 import { validateAllPlugins } from './check-plugins.js';
 import { initWiki } from './init.js';
 import { overviewsWiki } from './overviews.js';
@@ -87,6 +88,8 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
   const wikiDir = path.join(absolutePath, 'wiki');
 
   const initialBranch = gitGetCurrentBranch(absolutePath);
+  // Changes that are already uncommitted before the run: a rollback must never discard them.
+  const preRunDirty = gitSnapshotDirtyFiles(absolutePath);
   let branchName = '';
   if (pr) {
     const timestamp = new Date().toISOString()
@@ -96,6 +99,10 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
     branchName = `sync-${timestamp}`;
     gitCreateBranch(absolutePath, branchName);
   }
+
+  // With a branch, a failed run is rolled back and its pages vanish, so inbox notes may only be
+  // deleted once the whole run has succeeded.
+  const inbox = createInboxConsumer({ deferUntilCommit: !!branchName });
 
   try {
     const dateToday = getFormattedDateTime();
@@ -189,6 +196,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
         const summaryPath = path.join(wikiDir, 'summaries', summaryFilename);
         const existed = pageExisted(summaryPath);
         fs.writeFileSync(summaryPath, fullMarkdown, 'utf8');
+        trackEngineWrite(summaryPath);
         await queuedGitCommit(summaryPath, `Added summary for ${frontmatter.title}`);
 
         stats.summariesSuccess++;
@@ -240,19 +248,10 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
         }
       });
 
-      // Transactional cleanup: only unlink inbox files after both summary AND entity compilations for the chunk have finished
-      const consumed: string[] = [];
-      for (const item of chunkProcessedSummaries) {
-        if (fs.existsSync(item.originalInboxFile)) {
-          fs.unlinkSync(item.originalInboxFile);
-          consumed.push(toVaultPath(item.originalInboxFile));
-        }
-        if (item.companionInboxFile && fs.existsSync(item.companionInboxFile)) {
-          fs.unlinkSync(item.companionInboxFile);
-          consumed.push(toVaultPath(item.companionInboxFile));
-        }
-      }
-      emitEvent('inbox.consumed', { files: consumed });
+      // Only consume inbox files after both summary AND entity compilations for the chunk have finished
+      // (deferred to the end of the run when it can still be rolled back).
+      inbox.consume(chunkProcessedSummaries.flatMap((item) =>
+        item.companionInboxFile ? [item.originalInboxFile, item.companionInboxFile] : [item.originalInboxFile]));
     }
 
     // Await any remaining git commits for this chunk
@@ -279,9 +278,14 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
   if (pr && branchName) {
     await gitCreatePR(absolutePath, branchName);
   }
+  inbox.commit();
 } catch (err: any) {
   if (branchName) {
-    gitRollbackBranch(absolutePath, initialBranch, branchName);
+    const kept = inbox.pending().length;
+    if (kept > 0) {
+      console.log(`Kept ${kept} processed inbox file(s); they will be retried on the next sync.`);
+    }
+    gitRollbackBranch(absolutePath, initialBranch, branchName, { preRunDirty, ownedPrefixes: ['wiki/assets'] });
   }
   throw err;
 }

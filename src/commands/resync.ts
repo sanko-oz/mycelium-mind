@@ -5,7 +5,7 @@ import {
   cleanMarkdownResponse,
   parseFrontmatterFromString
 } from '../utils/fs-utils.js';
-import { gitCreatePR, gitCreateBranch, gitCommitAll, enableGitCommits, createGitCommitQueue, gitGetCurrentBranch, gitRollbackBranch } from '../utils/git.js';
+import { gitCreatePR, gitCreateBranch, gitCommitAll, enableGitCommits, createGitCommitQueue, gitGetCurrentBranch, gitRollbackBranch, gitSnapshotDirtyFiles } from '../utils/git.js';
 import { validateAllPlugins } from './check-plugins.js';
 import { initWiki } from './init.js';
 import { overviewsWiki } from './overviews.js';
@@ -92,6 +92,8 @@ async function runResync(
   const assetsDirParent = path.join(wikiDir, 'assets');
 
   const initialBranch = gitGetCurrentBranch(absolutePath);
+  // Changes that are already uncommitted before the run: a rollback must never discard them.
+  const preRunDirty = gitSnapshotDirtyFiles(absolutePath);
   let branchName = '';
   if (pr) {
     const timestamp = new Date().toISOString()
@@ -434,10 +436,12 @@ async function runResync(
     await gitCreatePR(absolutePath, branchName);
   }
 } catch (err: any) {
+  // Resync regenerates these folders wholesale, so every change in them belongs to the failed run.
+  const rollback = { preRunDirty, ownedPrefixes: ['wiki/summaries', 'wiki/collections', 'wiki/overviews', 'wiki/assets'] };
   if (branchName) {
-    gitRollbackBranch(absolutePath, initialBranch, branchName);
+    gitRollbackBranch(absolutePath, initialBranch, branchName, rollback);
   } else {
-    gitRollbackBranch(absolutePath, initialBranch);
+    gitRollbackBranch(absolutePath, initialBranch, undefined, rollback);
   }
   throw err;
 }
