@@ -255,6 +255,6 @@ async function runOverrides(
   // Create PR if requested
   run.setStage('git');
   if (options?.pr && branchName) {
-    gitCreatePR(absolutePath, branchName);
+    await gitCreatePR(absolutePath, branchName);
   }
 }

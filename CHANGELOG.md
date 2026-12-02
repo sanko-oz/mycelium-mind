@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Forgejo / Gitea pull requests**: `sync`, `resync`, `overrides` and `overviews` can now open their review pull request on a self-hosted Forgejo or Gitea instance via its REST API, so a vault never has to leave your own infrastructure. The forge is detected from the `origin` remote: `github.com` keeps using the GitHub CLI exactly as before; any other remote uses the Forgejo/Gitea API when `FORGEJO_TOKEN` (or `GITEA_TOKEN`) is set in `.env`. Configure explicitly with `git.pr_provider` (`github` | `forgejo` | `gitea` | `none`), `git.forge_api_url` (required for SSH remotes) and `git.pr_base_branch` in `config/config.yml`, or the env vars `MM_PR_PROVIDER`, `MM_FORGE_API_URL`, `MM_PR_BASE_BRANCH`. An already-open PR for the same branch is reused instead of failing, and tokens are redacted from all error output.
+- `git.pr_provider: none` pushes the branch without opening a pull request.
+
 ## [0.6.0] - 2026-11-01
 
 ### Added

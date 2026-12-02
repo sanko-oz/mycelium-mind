@@ -46,6 +46,13 @@ notebook:
     overviews: true
   concurrency: 1
 
+# Pull requests: where `mm sync --pr` (default) opens its review PR.
+# GitHub remotes use the GitHub CLI; Forgejo/Gitea remotes use their API with FORGEJO_TOKEN / GITEA_TOKEN in .env.
+# git:
+#   pr_provider: forgejo                          # github | forgejo | gitea | none (default: auto-detect)
+#   forge_api_url: "https://git.example.lan/api/v1"   # required for SSH remotes
+#   pr_base_branch: main                          # default: the repository's default branch
+
 # Event hooks: POST JSON events to URLs or pipe them into local scripts when the wiki changes.
 # Hooks are notify-only; failures are logged and never abort a run. See README "Hooks".
 # hooks:

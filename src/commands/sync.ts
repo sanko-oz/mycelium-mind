@@ -277,7 +277,7 @@ async function runSync(wikiPath: string, run: RunHandle, options?: SyncOptions):
     gitCommitTracked(absolutePath, ['wiki/assets'], 'Sync: updated overviews and indexes');
   }
   if (pr && branchName) {
-    gitCreatePR(absolutePath, branchName);
+    await gitCreatePR(absolutePath, branchName);
   }
 } catch (err: any) {
   if (branchName) {

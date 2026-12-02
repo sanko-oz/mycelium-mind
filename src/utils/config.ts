@@ -62,6 +62,22 @@ function loadYamlConfig() {
           process.env.STT_MODEL_NAME = m.stt || m.stt_model;
         }
       }
+      // Pull-request forge settings (non-secret). Tokens belong in .env (FORGEJO_TOKEN / GITEA_TOKEN).
+      if (parsed?.git) {
+        const g = parsed.git;
+        const provider = g.pr_provider ?? g.prProvider;
+        if (provider && !process.env.MM_PR_PROVIDER) {
+          process.env.MM_PR_PROVIDER = String(provider);
+        }
+        const apiUrl = g.forge_api_url ?? g.forgeApiUrl;
+        if (apiUrl && !process.env.MM_FORGE_API_URL) {
+          process.env.MM_FORGE_API_URL = String(apiUrl);
+        }
+        const baseBranch = g.pr_base_branch ?? g.prBaseBranch;
+        if (baseBranch && !process.env.MM_PR_BASE_BRANCH) {
+          process.env.MM_PR_BASE_BRANCH = String(baseBranch);
+        }
+      }
     } catch {
       // ignore
     }

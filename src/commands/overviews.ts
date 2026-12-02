@@ -111,6 +111,6 @@ async function runOverviews(
   }
 
   if (options?.pr && branchName) {
-    gitCreatePR(absolutePath, branchName);
+    await gitCreatePR(absolutePath, branchName);
   }
 }

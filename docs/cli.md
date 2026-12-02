@@ -48,7 +48,7 @@ Runs the main incremental compiler pipeline on new documents dropped in `inbox/`
 | Flag | Description |
 | :--- | :--- |
 | `-v, --verbose` | Print assembled LLM prompts (summaries and entity card merges) to standard output before calling the model API. |
-| `--no-pr` | Disable pushing the sync branch to origin and opening a pull request (PR creation is enabled by default, requiring the GitHub CLI). |
+| `--no-pr` | Disable pushing the sync branch to origin and opening a pull request. PR creation is enabled by default: GitHub remotes use the GitHub CLI (`gh`); Forgejo/Gitea remotes use their REST API with `FORGEJO_TOKEN`/`GITEA_TOKEN` (see *Pull requests on Forgejo / Gitea* below). |
 
 ```bash
 # Sync the current directory vault (creates branch and PR by default)
@@ -57,6 +57,29 @@ mm sync
 # Sync a specific vault in verbose mode without creating a PR
 mm sync ./my-vault -v --no-pr
 ```
+
+---
+
+#### Pull requests on Forgejo / Gitea
+
+The forge is resolved from the vault's `origin` remote:
+
+| Remote | Provider | Requirement |
+| :--- | :--- | :--- |
+| `github.com` | GitHub CLI (`gh pr create`) | `gh auth login` (unchanged) |
+| anything else, with `FORGEJO_TOKEN` or `GITEA_TOKEN` set | Forgejo/Gitea REST API | token with *repository: read & write* scope in `.env` |
+| anything else, no token | GitHub CLI (previous behaviour) | — |
+
+Override in `config/config.yml` (or via `MM_PR_PROVIDER`, `MM_FORGE_API_URL`, `MM_PR_BASE_BRANCH`):
+
+```yaml
+git:
+  pr_provider: forgejo                        # github | forgejo | gitea | none
+  forge_api_url: https://git.example.lan/api/v1  # required for SSH remotes; derived for http(s)
+  pr_base_branch: main                        # optional; defaults to the repository's default branch
+```
+
+`pr_provider: none` pushes the branch but opens no pull request. If an open PR for the same branch already exists, it is reused.
 
 ---
 

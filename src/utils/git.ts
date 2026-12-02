@@ -2,6 +2,7 @@ import * as childProcess from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { emitEvent, toVaultPath } from '../core/hooks.js';
+import { openForgePullRequest, parseRemoteUrl, resolvePrProvider } from './forge.js';
 
 let commitsEnabled = false;
 
@@ -206,9 +207,13 @@ export function gitCreateBranch(wikiPath: string, branchName: string): void {
 }
 
 /**
- * Pushes the branch and creates a pull request using the github (gh) CLI.
+ * Pushes the branch and opens a pull request.
+ *
+ * The forge is resolved from the `origin` remote (see utils/forge.ts): GitHub remotes use the
+ * GitHub CLI (`gh`) as before; Forgejo/Gitea remotes use their REST API with FORGEJO_TOKEN /
+ * GITEA_TOKEN; `MM_PR_PROVIDER=none` pushes without opening a PR.
  */
-export function gitCreatePR(wikiPath: string, branchName: string): void {
+export async function gitCreatePR(wikiPath: string, branchName: string): Promise<void> {
   if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
     return;
   }
@@ -223,8 +228,40 @@ export function gitCreatePR(wikiPath: string, branchName: string): void {
       return;
     }
 
-    console.log(`Creating pull request via GitHub CLI...`);
     const title = `Ingestion: ${branchName}`;
+    const body = 'Automated compilation of summaries and collections.';
+    let remoteUrl = '';
+    try {
+      remoteUrl = runGit(['remote', 'get-url', 'origin'], absolutePath, 'pipe').trim();
+    } catch {
+      // No resolvable origin URL: fall through to provider resolution with remote = null.
+    }
+    const provider = resolvePrProvider(parseRemoteUrl(remoteUrl));
+
+    if (provider === 'none') {
+      console.log(`Pull request creation disabled (MM_PR_PROVIDER=none); branch ${branchName} was pushed.`);
+      return;
+    }
+
+    if (provider === 'forgejo') {
+      console.log(`Creating pull request via Forgejo/Gitea API...`);
+      try {
+        const result = await openForgePullRequest({ remoteUrl, branchName, title, body });
+        if (result.url) console.log(result.url);
+        console.log(
+          result.existing
+            ? `Pull Request for branch ${branchName} already exists; reusing it`
+            : `Successfully created Pull Request for branch ${branchName}`
+        );
+        emitEvent('git.pr.created', { branch: branchName, url: result.url, title });
+      } catch (e: any) {
+        console.error(`Failed to automatically create Pull Request:`, e.message);
+        emitEvent('git.pr.failed', { branch: branchName, stage: 'forgejo', error: e.message });
+      }
+      return;
+    }
+
+    console.log(`Creating pull request via GitHub CLI...`);
     // stdout is captured (not inherited) so the PR URL gh prints can be reported to hooks
     const stdio: childProcess.StdioOptions = ['ignore', 'pipe', 'inherit'];
     let output: Buffer | string;

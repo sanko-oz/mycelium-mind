@@ -431,7 +431,7 @@ async function runResync(
   run.setStage('git');
   if (pr && branchName) {
     gitCommitAll(absolutePath, 'wiki', 'Resync: removed stale pages, updated overviews and indexes');
-    gitCreatePR(absolutePath, branchName);
+    await gitCreatePR(absolutePath, branchName);
   }
 } catch (err: any) {
   if (branchName) {
