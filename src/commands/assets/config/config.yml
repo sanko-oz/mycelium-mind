@@ -7,6 +7,12 @@ models:
   stt: "stt"                      # Speech-to-Text model for audio files (.mp3, .wav, .m4a)
   tts: "tts"                      # Text-to-Speech model for voice & podcast synthesis
   api_url: "http://127.0.0.1:8000/v1"
+  # Optional: extra fields merged into every chat request to the base model, e.g. to switch off
+  # reasoning on local servers (Ollama/llama.cpp) where long "thinking" makes each call take minutes.
+  # extra_body:
+  #   reasoning_effort: "none"
+  # Optional: HTTP timeout per model call in seconds (OpenAI SDK default: 600).
+  # timeout_s: 1800
 
 # Ingestion pipeline settings (optimal for local runners like oMLX / llama.cpp / Ollama)
 ingestion:

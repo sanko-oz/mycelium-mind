@@ -44,6 +44,7 @@ export function getOpenAI(
     client = new OpenAI({
       baseURL,
       apiKey: safeApiKey,
+      ...(config.baseModelTimeoutMs ? { timeout: config.baseModelTimeoutMs } : {}),
     });
     _clients.set(cacheKey, client);
   }
@@ -91,10 +92,11 @@ export async function preflightModelCheck(): Promise<void> {
   try {
     const openai = getOpenAI(config.baseModelApiUrl, config.baseModelApiKey, 'BASE_MODEL_API_URL');
     await openai.chat.completions.create({
+      ...config.baseModelExtraBody,
       model: config.baseModelName,
       messages: [{ role: 'user', content: 'ping' }],
       max_tokens: 1,
-    });
+    } as any);
   } catch (e: any) {
     if (isNonRecoverableError(e)) {
       throw new Error(`Model preflight check failed: ${e.message}. Check your models config and BASE_MODEL_API_KEY in .env.`);
@@ -109,9 +111,10 @@ export async function callAgenticModel(messages: Message[]): Promise<string> {
   try {
     const openai = getOpenAI(config.baseModelApiUrl, config.baseModelApiKey, 'BASE_MODEL_API_URL');
     const response = await openai.chat.completions.create({
+      ...config.baseModelExtraBody,
       model: config.baseModelName,
       messages: messages as any[],
-    });
+    } as any);
 
     const content = response.choices[0]?.message?.content;
     if (content === undefined || content === null) {

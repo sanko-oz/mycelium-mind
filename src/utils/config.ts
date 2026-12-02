@@ -61,6 +61,16 @@ function loadYamlConfig() {
         if (m.stt || m.stt_model) {
           process.env.STT_MODEL_NAME = m.stt || m.stt_model;
         }
+        // Extra fields merged into every chat request to the base model, e.g. to switch off
+        // reasoning on local servers: extra_body: { reasoning_effort: "none" }
+        const extraBody = m.extra_body ?? m.extraBody;
+        if (extraBody && typeof extraBody === 'object' && !Array.isArray(extraBody) && !process.env.BASE_MODEL_EXTRA_BODY) {
+          process.env.BASE_MODEL_EXTRA_BODY = JSON.stringify(extraBody);
+        }
+        const timeoutS = m.timeout_s ?? m.timeoutS;
+        if (timeoutS !== undefined && timeoutS !== null && !process.env.BASE_MODEL_TIMEOUT_S) {
+          process.env.BASE_MODEL_TIMEOUT_S = String(timeoutS);
+        }
       }
       // Pull-request forge settings (non-secret). Tokens belong in .env (FORGEJO_TOKEN / GITEA_TOKEN).
       if (parsed?.git) {
@@ -88,6 +98,23 @@ function loadYamlConfig() {
 loadEnv();
 loadYamlConfig();
 
+/** Parses a JSON object from an env var; anything else (unset, invalid, non-object) yields {}. */
+export function parseJsonObject(raw: string | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Seconds -> milliseconds for the HTTP client timeout; undefined keeps the SDK default (10 min). */
+export function parseTimeoutMs(raw: string | undefined): number | undefined {
+  const n = Number(raw);
+  return raw && Number.isFinite(n) && n > 0 ? Math.round(n * 1000) : undefined;
+}
+
 // Resolve base model settings
 const baseModelName = process.env.BASE_MODEL_NAME || 'agentic';
 const baseModelApiUrl = process.env.BASE_MODEL_API_URL || 'http://localhost:8000/v1';
@@ -101,6 +128,8 @@ export const config = {
   baseModelName,
   baseModelApiUrl,
   baseModelApiKey,
+  baseModelExtraBody: parseJsonObject(process.env.BASE_MODEL_EXTRA_BODY),
+  baseModelTimeoutMs: parseTimeoutMs(process.env.BASE_MODEL_TIMEOUT_S),
 
   // OCR model config
   ocrModelName: process.env.OCR_MODEL_NAME || baseModelName,
