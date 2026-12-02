@@ -249,25 +249,75 @@ export async function rebuildFolderIndex(wikiDir: string, relativeFolderPath: st
   gitCommit(indexPath, `Updated index for ${relativeFolderPath}`);
 }
 
+/** Marker the MkDocs Material tags plugin replaces with its tag index (used by `publish`). */
+export const MKDOCS_TAGS_MARKER = '<!-- material/tags -->';
+
 /**
- * Generates the tags.md page with the MkDocs Material tags index marker.
- * This enables clickable tag pills on entity pages and a central tags overview.
+ * Collects tag -> pages from the frontmatter of every page under wiki/ (assets excluded).
+ * Tags are grouped case-insensitively; the most frequent spelling is shown.
+ */
+export function collectWikiTags(wikiDir: string): Map<string, string[]> {
+  const byKey = new Map<string, { spellings: Map<string, number>; pages: Set<string> }>();
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'assets' || entry.name.startsWith('.')) continue;
+        walk(full);
+      } else if (entry.name.endsWith('.md') && entry.name !== 'tags.md') {
+        let tags: unknown;
+        try {
+          tags = matter(fs.readFileSync(full, 'utf8')).data?.tags;
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(tags)) continue;
+        const page = path.relative(wikiDir, full).replace(/\\/g, '/').replace(/\.md$/, '');
+        for (const raw of tags) {
+          const tag = String(raw ?? '').trim();
+          if (!tag) continue;
+          const key = tag.toLocaleLowerCase();
+          const slot = byKey.get(key) ?? { spellings: new Map<string, number>(), pages: new Set<string>() };
+          slot.spellings.set(tag, (slot.spellings.get(tag) ?? 0) + 1);
+          slot.pages.add(page);
+          byKey.set(key, slot);
+        }
+      }
+    }
+  };
+  if (fs.existsSync(wikiDir)) walk(wikiDir);
+  const result = new Map<string, string[]>();
+  for (const slot of byKey.values()) {
+    const label = [...slot.spellings.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+    result.set(label, [...slot.pages].sort((a, b) => a.localeCompare(b)));
+  }
+  return new Map([...result.entries()].sort((a, b) => a[0].localeCompare(b[0])));
+}
+
+/**
+ * Generates tags.md: every tag with links to the pages carrying it, readable in Obsidian and any
+ * Markdown viewer. `publish` swaps it for the MkDocs Material tags marker in the site copy.
  */
 export function rebuildTagsPage(wikiDir: string): void {
   const tagsPath = path.join(wikiDir, 'tags.md');
+  const tags = collectWikiTags(wikiDir);
+  const sections = [...tags.entries()].map(([tag, pages]) => {
+    const links = pages.map((p) => {
+      const name = p.split('/').pop()!;
+      return name === 'index' ? `- [[${p}|${p}]]` : `- [[${p}|${name}]]`;
+    });
+    return `## ${tag}\n\n${links.join('\n')}\n`;
+  });
   const content = `---
 title: "Tags"
 ---
 # Tags
 
-Browse all tags used across the wiki:
-
-<!-- material/tags -->
-`;
+${tags.size === 0 ? 'No tags yet.\n' : sections.join('\n')}`;
   fs.writeFileSync(tagsPath, content, 'utf8');
   trackEngineWrite(tagsPath);
   gitCommit(tagsPath, 'Updated tags overview page');
-  console.log(`Created/updated tags page at ${tagsPath}`);
+  console.log(`Created/updated tags page at ${tagsPath} (${tags.size} tags)`);
 }
 
 /**
@@ -295,8 +345,8 @@ export async function rebuildWikiRootIndex(wikiDir: string): Promise<void> {
     listItems.push(`- [[summaries/index|Summaries]]`);
   }
 
-  const overviewsDir = path.join(wikiDir, 'overviews');
-  if (fs.existsSync(overviewsDir)) {
+  // Only link pages that exist: an empty overviews/ folder (no overview plugins) has no index.
+  if (fs.existsSync(path.join(wikiDir, 'overviews', 'index.md'))) {
     listItems.push(`- [[overviews/index|Overviews]]`);
   }
 

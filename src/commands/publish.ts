@@ -3,7 +3,7 @@ import * as path from 'path';
 import { execSync } from 'child_process';
 import YAML from 'yaml';
 import { projectRootDir } from '../utils/config.js';
-import { getVaultDir } from '../utils/fs-utils.js';
+import { getVaultDir, MKDOCS_TAGS_MARKER } from '../utils/fs-utils.js';
 import { rewriteAllMarkdownLinks, extractTagsMapping } from '../core/link-rewriter.js';
 import { withRun, emitEvent } from '../core/hooks.js';
 
@@ -319,6 +319,12 @@ async function runPublish(wikiPath: string, targetDirArg?: string): Promise<void
 
   // 6. Rewrite links in copied Markdown files using modular link rewriter
   rewriteAllMarkdownLinks(docsDir);
+
+  // The vault's tags.md lists tags as wikilinks for Obsidian; the site uses the Material tags index.
+  const siteTagsPath = path.join(docsDir, 'tags.md');
+  if (fs.existsSync(siteTagsPath)) {
+    fs.writeFileSync(siteTagsPath, `---\ntitle: "Tags"\n---\n# Tags\n\nBrowse all tags used across the wiki:\n\n${MKDOCS_TAGS_MARKER}\n`, 'utf8');
+  }
 
   // 7. Generate tags.json mapping
   console.log('Generating tags.json metadata mapping...');
